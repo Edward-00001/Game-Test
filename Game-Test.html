@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+<title>Dog vs Cat: Alley Runner</title>
+<style>
+  :root {
+    --w: 900;
+    --h: 540;
+    --lane-count: 3;
+    --ui-font: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, "Helvetica Neue", Arial, "Apple Color Emoji", "Segoe UI Emoji";
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background:#0d0f12; color:#e8e9eb; font-family: var(--ui-font); }
+  .wrap {
+    max-width: min(100vw, 100vh * (var(--w)/var(--h)));
+    margin: 0 auto;
+    padding: 12px;
+  }
+  .game-shell {
+    position: relative;
+    width: 100%;
+    aspect-ratio: calc(var(--w) / var(--h));
+    border-radius: 16px;
+    background: #11161d;
+    box-shadow: 0 10px 30px rgba(0,0,0,.4), inset 0 0 0 1px rgba(255,255,255,.06);
+    overflow: hidden;
+  }
+  canvas { width: 100%; height: 100%; display: block; }
+  .hud {
+    position: absolute; inset: 0; pointer-events: none; padding: 12px;
+    display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto 1fr auto; gap: 8px;
+  }
+  .hud .top { display: flex; gap: 12px; align-items: center; }
+  .pill { background: rgba(255,255,255,.08); padding: 6px 10px; border-radius: 999px; font-weight: 600; letter-spacing: .2px; }
+  .center {
+    align-self: center; justify-self: center; text-align: center; pointer-events: auto;
+  }
+  .title { font-size: clamp(22px, 3.6vw, 36px); margin: 6px 0 2px; font-weight: 800; }
+  .sub { opacity: .85; font-weight: 500; margin-bottom: 6px; }
+  .btns { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  button {
+    pointer-events: auto;
+    background: #2a6df0; color: white; border: none; border-radius: 10px; padding: 10px 14px;
+    font-weight: 700; letter-spacing: .2px; cursor: pointer;
+    box-shadow: 0 6px 14px rgba(42,109,240,.35);
+  }
+  button.secondary { background: rgba(255,255,255,.12); box-shadow: none; }
+  .touch {
+    position: absolute; left: 0; right: 0; bottom: 8px; display: grid; grid-template-columns: repeat(3,1fr); gap: 8px; padding: 0 8px;
+    pointer-events: auto;
+  }
+  .touch button { padding: 12px 10px; font-weight: 800; }
+  .small { font-size: 12px; opacity: .9; }
+  .legend { position: absolute; right: 10px; bottom: 10px; opacity: .6; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="game-shell">
+    <canvas id="game" width="900" height="540" aria-label="Dog vs Cat Alley Runner"></canvas>
+    <div class="hud">
+      <div class="top">
+        <div class="pill" id="score">Score: 0</div>
+        <div class="pill" id="coins">Coins: 0</div>
+        <div class="pill" id="speed">Speed: 1x</div>
+        <div class="pill" id="distance">Distance to 🐱: 100</div>
+        <div class="pill" id="lives">Lives: 3</div>
+      </div>
+      <div class="center" id="overlay">
+        <div class="title">Dog vs Cat: Alley Runner</div>
+        <div class="sub">Swipe or use ← → to change lanes. Tap ▲ or press Space to jump. Avoid trash cans. Grab ⭐ coins and 🦴 bones. Catch the 🐱.</div>
+        <div class="btns">
+          <button id="playBtn">Play</button>
+          <button id="howBtn" class="secondary">How to play</button>
+        </div>
+        <div id="how" class="small" style="display:none;margin-top:10px;max-width:560px;text-wrap:balance;">
+          You run through a New York alley in three lanes. Move left or right to line up coins and power‑ups. Jump to clear obstacles.
+          Bones give a speed burst and pull coins toward you for a short time. Survive to increase speed. Close the gap to the cat to win.
+        </div>
+      </div>
+      <div class="legend">Keyboard: ← → move, Space/▲ jump, P pause</div>
+      <div class="touch" id="touchControls" aria-hidden="true">
+        <button id="leftBtn">←</button>
+        <button id="jumpBtn">▲</button>
+        <button id="rightBtn">→</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+
+  // Lanes
+  const L = 3;
+  const laneX = i => Math.round(W * (0.2 + i * 0.3));
+
+  // Entities
+  const dog = { lane: 1, y: H - 120, vy: 0, onGround: true, w: 64, h: 64 };
+  let catOffset = 100; // "distance" UI units to catch
+  let score = 0, coins = 0, speed = 6; // base pixels per frame
+  let speedMult = 1;
+  let tick = 0;
+  let lives = 3;
+  let magnet = 0;      // frames
+  let boost = 0;       // frames
+  let gameState = 'menu'; // 'menu' | 'play' | 'paused' | 'gameover' | 'win'
+
+  const ui = {
+    score: document.getElementById('score'),
+    coins: document.getElementById('coins'),
+    speed: document.getElementById('speed'),
+    distance: document.getElementById('distance'),
+    lives: document.getElementById('lives'),
+    overlay: document.getElementById('overlay'),
+    playBtn: document.getElementById('playBtn'),
+    howBtn: document.getElementById('howBtn'),
+    how: document.getElementById('how'),
+    leftBtn: document.getElementById('leftBtn'),
+    rightBtn: document.getElementById('rightBtn'),
+    jumpBtn: document.getElementById('jumpBtn'),
+    touch: document.getElementById('touchControls'),
+  };
+
+  ui.playBtn.onclick = () => start();
+  ui.howBtn.onclick = () => ui.how.style.display = ui.how.style.display ? '' : 'none';
+
+  // Touch controls visibility on small screens
+  const mq = window.matchMedia('(max-width: 760px)');
+  function setTouchVisible() { ui.touch.style.display = mq.matches ? 'grid' : 'none'; }
+  setTouchVisible();
+  mq.addEventListener?.('change', setTouchVisible);
+
+  // Input
+  function moveLeft(){ dog.lane = Math.max(0, dog.lane - 1); }
+  function moveRight(){ dog.lane = Math.min(L-1, dog.lane + 1); }
+  function jump(){
+    if (dog.onGround) { dog.vy = -15; dog.onGround = false; }
+  }
+  document.addEventListener('keydown', (e) => {
+    if (gameState !== 'play') {
+      if ((e.code === 'Space' || e.code === 'Enter') && gameState === 'menu') start();
+      if (e.code === 'KeyP' && gameState === 'paused') resume();
+      return;
+    }
+    if (e.key === 'ArrowLeft') moveLeft();
+    if (e.key === 'ArrowRight') moveRight();
+    if (e.code === 'Space' || e.key === 'ArrowUp') jump();
+    if (e.code === 'KeyP') pause();
+  });
+
+  // Simple swipe
+  let touchStart = null;
+  canvas.addEventListener('touchstart', (e) => {
+    touchStart = e.changedTouches[0];
+  }, {passive:true});
+  canvas.addEventListener('touchend', (e) => {
+    if (!touchStart) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touchStart.clientX;
+    const dy = t.clientY - touchStart.clientY;
+    const adx = Math.abs(dx), ady = Math.abs(dy);
+    if (Math.max(adx, ady) < 24) { jump(); touchStart = null; return; }
+    if (adx > ady) dx < 0 ? moveLeft() : moveRight(); else jump();
+    touchStart = null;
+  }, {passive:true});
+
+  // Touch buttons
+  ui.leftBtn.onclick = moveLeft;
+  ui.rightBtn.onclick = moveRight;
+  ui.jumpBtn.onclick = jump;
+
+  // Objects
+  const objs = []; // {type:'ob'|'coin'|'bone', lane, y}
+  function spawn() {
+    // Increase difficulty over time
+    const spd = speed * speedMult;
+    // Obstacle
+    if (Math.random() < 0.12 + Math.min(0.18, tick/9000)) {
+      objs.push({ type:'ob', lane: Math.floor(Math.random()*L), y:-80 });
+      if (Math.random() < 0.35) objs.push({ type:'ob', lane: Math.floor(Math.random()*L), y:-220 });
+    }
+    // Coins in a line
+    if (Math.random() < 0.15) {
+      const lane = Math.floor(Math.random()*L);
+      for (let i=0;i<5;i++) objs.push({ type:'coin', lane, y: -60 - i*70 });
+    }
+    // Bone power-up
+    if (Math.random() < 0.04) {
+      objs.push({ type:'bone', lane: Math.floor(Math.random()*L), y:-100 });
+    }
+  }
+
+  function reset() {
+    objs.length = 0;
+    dog.lane = 1; dog.y = H - 120; dog.vy = 0; dog.onGround = true;
+    catOffset = 100; score = 0; coins = 0; speed = 6; speedMult = 1;
+    tick = 0; lives = 3; magnet = 0; boost = 0;
+    ui.overlay.style.display = 'grid';
+  }
+
+  function start(){
+    reset();
+    gameState = 'play';
+    ui.overlay.style.display = 'none';
+  }
+  function pause(){ if (gameState === 'play') { gameState = 'paused'; showOverlay("Paused", "Press P to resume."); } }
+  function resume(){ if (gameState === 'paused') { gameState = 'play'; ui.overlay.style.display = 'none'; } }
+  function gameOver(){ gameState = 'gameover'; showOverlay("Game Over", "You ran out of lives."); }
+  function win(){ gameState = 'win'; showOverlay("You caught the 🐱!", "Sprint again to push for a new high score."); }
+
+  function showOverlay(title, sub){
+    ui.overlay.innerHTML = `
+      <div class="title">${title}</div>
+      <div class="sub">${sub}</div>
+      <div class="btns">
+        <button id="againBtn">Play again</button>
+        <button id="menuBtn" class="secondary">Main menu</button>
+      </div>`;
+    document.getElementById('againBtn').onclick = () => { start(); };
+    document.getElementById('menuBtn').onclick = () => {
+      gameState = 'menu';
+      ui.overlay.innerHTML = `
+        <div class="title">Dog vs Cat: Alley Runner</div>
+        <div class="sub">Swipe/← → to change lanes. ▲/Space to jump. Avoid trash cans. Grab ⭐ and 🦴. Catch the 🐱.</div>
+        <div class="btns">
+          <button id="playBtn2">Play</button>
+          <button id="howBtn2" class="secondary">How to play</button>
+        </div>
+        <div id="how" class="small" style="margin-top:10px;max-width:560px;text-wrap:balance;display:none;">
+          You run through a New York alley in three lanes. Move left or right to line up coins and power‑ups. Jump to clear obstacles.
+          Bones give a speed burst and pull coins toward you for a short time. Survive to increase speed. Close the gap to the cat to win.
+        </div>`;
+      document.getElementById('playBtn2').onclick = () => start();
+      const hb = document.getElementById('howBtn2');
+      const how = document.getElementById('how');
+      hb.onclick = () => how.style.display = how.style.display ? '' : 'block';
+      ui.overlay.style.display = 'grid';
+    };
+    ui.overlay.style.display = 'grid';
+  }
+
+  function updateUI() {
+    ui.score.textContent = `Score: ${Math.floor(score)}`;
+    ui.coins.textContent = `Coins: ${coins}`;
+    ui.speed.textContent = `Speed: ${speedMult.toFixed(1)}x`;
+    ui.distance.textContent = `Distance to 🐱: ${Math.max(0, Math.ceil(catOffset))}`;
+    ui.lives.textContent = `Lives: ${lives}`;
+  }
+
+  function step() {
+    if (gameState === 'play') {
+      tick++;
+      const gravity = 0.8;
+      dog.vy += gravity;
+      dog.y += dog.vy;
+      if (dog.y >= H - 120) { dog.y = H - 120; dog.vy = 0; dog.onGround = true; }
+
+      // Difficulty scaling
+      if (tick % 600 === 0) speedMult = Math.min(3.5, speedMult + 0.1);
+
+      // Spawn
+      if (tick % Math.max(24, 60 - tick/240) === 0) spawn();
+
+      // Move objects
+      const spd = (speed * speedMult) + (boost > 0 ? 5 : 0);
+      for (const o of objs) o.y += spd;
+      // Cleanup
+      for (let i = objs.length - 1; i >= 0; i--) if (objs[i].y > H + 120) objs.splice(i,1);
+
+      // Magnet effect: pull nearby coins
+      if (magnet > 0) {
+        for (const o of objs) if (o.type === 'coin') {
+          const dx = laneX(dog.lane) - laneX(o.lane);
+          const dy = dog.y - o.y;
+          const d = Math.hypot(dx, dy);
+          if (d < 180) {
+            // Move coin toward player
+            o.y += (dy / Math.max(60, d));
+            if (Math.random() < 0.3) o.lane = dog.lane;
+          }
+        }
+        magnet--;
+      }
+      if (boost > 0) { boost--; catOffset -= 0.14; }
+
+      // Collision
+      for (let i = objs.length - 1; i >= 0; i--) {
+        const o = objs[i];
+        const px = laneX(dog.lane);
+        const ox = laneX(o.lane);
+        const overlapX = Math.abs(px - ox) < 60;
+        const overlapY = Math.abs((dog.y+8) - o.y) < 54;
+        if (overlapX && overlapY) {
+          if (o.type === 'ob') {
+            objs.splice(i,1);
+            lives--; speedMult = Math.max(1, speedMult - 0.25);
+            catOffset = Math.min(120, catOffset + 8);
+            if (lives <= 0) gameOver();
+          } else if (o.type === 'coin') {
+            objs.splice(i,1); coins++; score += 10;
+          } else if (o.type === 'bone') {
+            objs.splice(i,1);
+            boost = 360;      // 6 seconds at 60fps
+            magnet = 360;
+          }
+        }
+      }
+
+      // Passive scoring and chase
+      score += 0.2 * speedMult;
+      catOffset -= 0.02 * speedMult;
+      if (catOffset <= 0) win();
+    }
+
+    // Render
+    render();
+    updateUI();
+    requestAnimationFrame(step);
+  }
+
+  function drawBuilding(x, y, w, h) {
+    ctx.fillStyle = '#1a2330';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = '#223045';
+    for (let i=0;i<4;i++) for (let j=0;j<3;j++) {
+      ctx.fillRect(x+10+j*(w-20)/3, y+10+i*(h-20)/4, (w-30)/3, (h-30)/4);
+    }
+  }
+
+  function render() {
+    // Background gradient sky
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0, '#0f1824');
+    g.addColorStop(1, '#0c0f14');
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,W,H);
+
+    // City silhouettes
+    drawBuilding(40, 60, 120, 180);
+    drawBuilding(200, 40, 160, 200);
+    drawBuilding(420, 70, 140, 170);
+    drawBuilding(600, 30, 170, 210);
+    drawBuilding(770, 80, 110, 160);
+
+    // Alley road
+    ctx.fillStyle = '#1a1e27';
+    ctx.beginPath();
+    ctx.moveTo(W*0.05, H*0.35);
+    ctx.lineTo(W*0.95, H*0.35);
+    ctx.lineTo(W*0.75, H);
+    ctx.lineTo(W*0.25, H);
+    ctx.closePath();
+    ctx.fill();
+
+    // Lane markers
+    ctx.strokeStyle = 'rgba(255,255,255,.12)';
+    ctx.lineWidth = 2;
+    for (let i=0;i<L;i++) {
+      const x = laneX(i);
+      ctx.beginPath(); ctx.moveTo(x, H*0.4); ctx.lineTo(x, H); ctx.stroke();
+    }
+
+    // Cat ahead
+    const catY = H*0.4 + (catOffset/100) * (H*0.6 - 240);
+    ctx.font = '48px Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('🐱', laneX(1), Math.max(80, catY));
+
+    // Objects
+    for (const o of objs) {
+      const x = laneX(o.lane);
+      if (o.type === 'ob') {
+        // Trash can
+        ctx.fillStyle = '#3c4658';
+        ctx.fillRect(x-28, o.y-34, 56, 48);
+        ctx.fillStyle = '#58657a';
+        ctx.fillRect(x-30, o.y-36, 60, 12);
+        ctx.fillStyle = '#242c3a';
+        ctx.fillRect(x-30, o.y+14, 60, 8);
+      } else if (o.type === 'coin') {
+        ctx.font = '36px Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif';
+        ctx.fillText('⭐', x, o.y);
+      } else if (o.type === 'bone') {
+        ctx.font = '36px Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif';
+        ctx.fillText('🦴', x, o.y);
+      }
+    }
+
+    // Dog
+    const px = laneX(dog.lane), py = dog.y;
+    ctx.font = '56px Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif';
+    ctx.save();
+    // Squash and stretch when jumping
+    const k = dog.onGround ? 1 : 0.9 + 0.1*Math.cos(tick/6);
+    ctx.translate(px, py);
+    ctx.scale(1, k);
+    ctx.fillText('🐶', 0, 0);
+    ctx.restore();
+
+    // Ground grunge
+    ctx.strokeStyle = 'rgba(255,255,255,.06)';
+    ctx.lineWidth = 1;
+    for (let i=0;i<12;i++) {
+      ctx.beginPath();
+      ctx.moveTo(W*0.25 + Math.random()*W*0.5, H*0.6 + Math.random()*H*0.35);
+      ctx.lineTo(W*0.25 + Math.random()*W*0.5, H*0.6 + Math.random()*H*0.35);
+      ctx.stroke();
+    }
+
+    // If paused or menu, dim
+    if (gameState !== 'play') {
+      ctx.fillStyle = 'rgba(0,0,0,.35)';
+      ctx.fillRect(0,0,W,H);
+    }
+  }
+
+  // Start loop
+  updateUI();
+  step();
+})();
+</script>
+</body>
+</html>
